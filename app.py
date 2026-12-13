@@ -1,922 +1,426 @@
+from __future__ import annotations
+
+from io import BytesIO
+from pathlib import Path
+
 import streamlit as st
-import numpy as np
-
-from utils.loader import load_file
-from utils.validator import data_quality, quality_score
-from utils.ai_summary import generate_ai_insights
-from utils.pdf_generator import generate_pdf
-from utils.plotly_charts import interactive_chart
-from utils.analytics import (
-    correlation_heatmap,
-    missing_values_chart,
-    distribution_chart,
-    box_plot,
-)
-from utils.cleaner import *
-from utils.gemini_summary import generate_summary
-import plotly.graph_objects as go
-from utils.dataset_chat import ask_dataset
-
-import os
-from dotenv import load_dotenv
-
-load_dotenv()
-
-def load_css():
-    with open("assets/styles.css") as f:
-        st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
-
-load_css()
-
-API_KEY = os.getenv("OPENROUTER_API_KEY")
-print("app key:" ,API_KEY)
 
 st.set_page_config(
-    page_title="InsightForge-AI",
+    page_title="InsightForge AI",
     page_icon="📊",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="auto",
 )
 
-if "summary" not in st.session_state:
-    st.session_state.summary = ""
+import ui  # noqa: E402  (must come after set_page_config)
+from utils import charts  # noqa: E402
+from utils.cleaner import clean_dataset  # noqa: E402
+from utils.insights import generate_insights, outlier_table  # noqa: E402
+from utils.llm import LLMError, ask_dataset, generate_summary, is_configured  # noqa: E402
+from utils.loader import load_file  # noqa: E402
+from utils.pdf_generator import generate_pdf  # noqa: E402
+from utils.validator import column_profile, data_quality, quality_score, score_label  # noqa: E402
 
-# --------------------------------------------------
-# Page Configuration
-# --------------------------------------------------
+SAMPLE_PATH = Path(__file__).parent / "sample_data" / "student_performance_dirty.csv"
+TONE_COLORS = {"good": "#059669", "info": "#4F46E5", "warn": "#D97706", "bad": "#DC2626"}
+SUGGESTIONS = [
+    "Summarize this dataset",
+    "Which columns have missing values?",
+    "Which features relate most to each other?",
+    "Is this data ready for machine learning?",
+]
+
+ui.inject_css()
 
 
-st.markdown("""
-<style>
+# --------------------------------------------------------------------------
+# Data loading and state
+# --------------------------------------------------------------------------
 
-.main {
-    background-color: #f8fafc;
-}
+@st.cache_data(show_spinner=False)
+def read_dataset(name: str, data: bytes):
+    buf = BytesIO(data)
+    buf.name = name
+    return load_file(buf)
 
-.block-container{
-    padding-top:2rem;
-    padding-bottom:2rem;
-    padding-left:3rem;
-    padding-right:3rem;
-}
 
-h1{
-    color:#2563eb;
-    font-weight:800;
-}
+def reset_derived_state() -> None:
+    for key in ("cleaned_df", "clean_log", "clean_before", "summary", "pdf", "messages"):
+        st.session_state.pop(key, None)
+    st.session_state["version"] = "Original"
 
-h2,h3{
-    color:#1e293b;
-}
 
-[data-testid="stMetric"]{
-    background: white;
-    border-radius:18px;
-    padding:18px;
-    box-shadow:0px 4px 15px rgba(0,0,0,0.08);
-    border:1px solid #e5e7eb;
-}
+def apply_cleaning() -> None:
+    """Button callback: runs before the next script run, so widget state can be set."""
+    ss = st.session_state
+    cleaned, log = clean_dataset(
+        ss["_original_df"],
+        trim=ss.get("opt_trim", False),
+        dedupe=ss.get("opt_dedupe", False),
+        numeric_fill=ss.get("opt_numeric", "none"),
+        text_fill=ss.get("opt_text", False),
+        drop_remaining=ss.get("opt_drop", False),
+    )
+    ss["clean_before"] = (quality_score(ss["_original_df"]), data_quality(ss["_original_df"]))
+    ss["cleaned_df"], ss["clean_log"] = cleaned, log
+    ss["version"] = "Cleaned"
+    ss.pop("summary", None)
+    ss.pop("pdf", None)
 
-.stButton>button{
-    width:100%;
-    border-radius:12px;
-    height:50px;
-    background:#2563eb;
-    color:white;
-    font-size:17px;
-    font-weight:bold;
-}
 
-.stButton>button:hover{
-    background:#1d4ed8;
-}
+def revert_cleaning() -> None:
+    for key in ("cleaned_df", "clean_log", "clean_before", "summary", "pdf"):
+        st.session_state.pop(key, None)
+    st.session_state["version"] = "Original"
 
-</style>
-""", unsafe_allow_html=True)
 
-def analytics_card(title, description):
-    st.markdown(f"""
-    <div class="analytics-card">
-        <div class="analytics-title">{title}</div>
-        <div class="analytics-sub">{description}</div>
-    </div>
-    """, unsafe_allow_html=True)
+def request_sample() -> None:
+    st.session_state["use_sample"] = True
 
-# --------------------------------------------------
+
+# --------------------------------------------------------------------------
 # Sidebar
-# --------------------------------------------------
+# --------------------------------------------------------------------------
 
 with st.sidebar:
-
-    st.markdown("""
-<div class="sidebar-logo">
-
-<div class="sidebar-title">
-📊 InsightForge-AI
-</div>
-
-<div class="sidebar-sub">
-AI-Powered Data Analytics
-</div>
-
-</div>
-""", unsafe_allow_html=True)
-
-    st.markdown("""
-<div class="sidebar-card">
-
-### ✨ Features
-
-✅ Data Quality Check
-
-🤖 AI Insights
-
-📈 Interactive Charts
-
-🧹 Data Cleaning
-
-💬 AI Chat
-
-📄 PDF Reports
-
-</div>
-""", unsafe_allow_html=True)
-# ---
-   
-    st.markdown("---")
-    st.markdown("### Features")
-
-    st.success("CSV / Excel Upload")
-    st.success("Data Quality Check")
-    st.success("Statistics")
-    st.success("Interactive Charts")
-    st.success("AI Insights")
-    st.info("PDF Report")
-
-    
-
-    
-# --------------------------------------------------
-# Main Header
-# --------------------------------------------------
-
-st.markdown("""
-<div class="hero">
-
-<div style="font-size:58px;margin-bottom:10px;">
-📊
-</div>
-
-<h1>InsightForge AI</h1>
-
-<p style="font-size:22px;font-weight:500;margin-top:10px;">
-AI-Powered Data Analytics Platform
-</p>
-
-<p style="
-font-size:17px;
-max-width:720px;
-margin:auto;
-margin-top:18px;
-line-height:1.7;
-opacity:.92;
-">
-Upload your datasets, uncover meaningful insights, generate professional reports,
-and chat with AI — all from one beautiful dashboard.
-</p>
-
-<div style="
-display:flex;
-justify-content:center;
-gap:12px;
-margin-top:28px;
-flex-wrap:wrap;
-">
-
-<span class="hero-pill">📂 Upload</span>
-
-<span class="hero-pill">📈 Analyze</span>
-
-<span class="hero-pill">🤖 AI Insights</span>
-
-<span class="hero-pill">📄 Reports</span>
-
-</div>
-
-</div>
-""", unsafe_allow_html=True)
-
-# --------------------------------------------------
-# Upload Dataset
-# --------------------------------------------------
-
-st.markdown(
-    '<div class="section-title">📂 Upload Your Dataset</div>',
-    unsafe_allow_html=True
-)
-
-uploaded_file = st.file_uploader(
-        "Choose a CSV or Excel file",
-        type=["csv", "xlsx"]
+    ui.brand()
+    ui.side_label("Dataset")
+    uploaded = st.file_uploader(
+        "Upload a dataset", type=["csv", "xlsx"], label_visibility="collapsed",
+        key="upload",
     )
+    if uploaded is None:
+        st.button("Use sample dataset", on_click=request_sample, width="stretch")
 
-if uploaded_file:
+# Resolve the data source
+source_name, source_bytes = None, None
+if uploaded is not None:
+    st.session_state["use_sample"] = False
+    source_name, source_bytes = uploaded.name, uploaded.getvalue()
+elif st.session_state.get("use_sample") and SAMPLE_PATH.exists():
+    source_name, source_bytes = SAMPLE_PATH.name, SAMPLE_PATH.read_bytes()
 
-    st.success("✅ Dataset uploaded successfully!")
-
-    st.caption(uploaded_file.name)
-
-st.markdown("---")
-
-st.metric(
-    "Dataset Loaded",
-    "✅ Ready"
-)
-
-# Stop here until user uploads a file
-if uploaded_file is None:
-    st.info("👆 Upload a dataset to begin.")
+if source_name is None:
+    with st.sidebar:
+        ui.side_label("AI features")
+        ui.status_dot("OpenRouter key detected" if is_configured() else "No API key set", is_configured())
+    ui.landing()
+    ui.footer()
     st.stop()
 
-# --------------------------------------------------
-# Load Dataset
-# --------------------------------------------------
+# Reset derived state whenever the dataset changes
+signature = (source_name, len(source_bytes))
+if st.session_state.get("_signature") != signature:
+    reset_derived_state()
+    st.session_state["_signature"] = signature
 
 try:
-
-    df = load_file(uploaded_file)
-    # --------------------------------------------------
-    # Data Processing
-    # --------------------------------------------------
-
-    quality = data_quality(df)
-    score = quality_score(df)
-    insights = generate_ai_insights(df, score)
-
-    tab1, tab2, tab3, tab4, tab5, tab6= st.tabs([
-    "📊 Dashboard",
-    "📈 Analytics",
-    "🧹 Clean data",
-    "🤖 AI Insights",
-    "📄 Report",
-    "💬 AI Chat"
-])
-
-    st.success("Dataset uploaded successfully! 🎉")
-
-    # --------------------------------------------------
-    # Data Quality Dashboard
-    # --------------------------------------------------
-    with tab1:
-        st.markdown("""
-<div style="margin-bottom:25px;">
-<h2 style="
-margin-bottom:6px;
-color:#312E81;
-font-size:34px;
-font-weight:700;
-">
-📋 Dataset Overview
-</h2>
-
-<p style="
-color:#64748B;
-font-size:17px;
-margin-top:0;
-">
-A quick snapshot of your dataset's structure and quality.
-</p>
-
-</div>
-""", unsafe_allow_html=True)
-    
-        col1, col2, col3 = st.columns(3)
-
-        with col1:
-            st.markdown(f"""
-            <div class="kpi-card">
-                <div class="kpi-icon">📄</div>
-                <div class="kpi-title">Rows</div>
-                <div class="kpi-value">{quality["rows"]}</div>
-                <div class="kpi-sub">Dataset Records</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-        with col2:
-            st.markdown(f"""
-            <div class="kpi-card">
-                <div class="kpi-icon">📑</div>
-                <div class="kpi-title">Columns</div>
-                <div class="kpi-value">{quality["columns"]}</div>
-                <div class="kpi-sub">Available Features</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-        with col3:
-            st.markdown(f"""
-            <div class="kpi-card">
-                <div class="kpi-icon">⭐</div>
-                <div class="kpi-title">Quality</div>
-                <div class="kpi-value">{score}%</div>
-                <div class="kpi-sub">Dataset Health</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-        st.markdown("<br>", unsafe_allow_html=True)
-
-        col4, col5, col6 = st.columns(3)
-
-        with col4:
-            st.markdown(f"""
-            <div class="kpi-card">
-                <div class="kpi-icon">⚠</div>
-                <div class="kpi-title">Missing</div>
-                <div class="kpi-value">{quality["missing"]}</div>
-                <div class="kpi-sub">Missing Values</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-        with col5:
-            st.markdown(f"""
-            <div class="kpi-card">
-                <div class="kpi-icon">🔁</div>
-                <div class="kpi-title">Duplicates</div>
-                <div class="kpi-value">{quality["duplicates"]}</div>
-                <div class="kpi-sub">Duplicate Rows</div>
-            </div>
-            """, unsafe_allow_html=True)
-
-        with col6:
-             st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-icon">🔢</div>
-            <div class="kpi-title">Numeric</div>
-            <div class="kpi-value">{quality["numeric"]}</div>
-            <div class="kpi-sub">Numeric Columns</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        # Add a little spacing
-        st.markdown("<br>", unsafe_allow_html=True)
-
-        # Dataset status
-        status_color = "#16a34a"
-        status_icon = "✅"
-        status_text = "Dataset Ready"
-
-        if score < 90:
-            status_color = "#2563eb"
-            status_icon = "ℹ️"
-            status_text = "Analysis Ready"
-
-        if score < 70:
-            status_color = "#ca8a04"
-            status_icon = "⚠️"
-            status_text = "Needs Attention"
-
-        if score < 50:
-            status_color = "#dc2626"
-            status_icon = "❌"
-            status_text = "Cleaning Required"
-
-        st.markdown(f"""
-<div style="
-background:linear-gradient(135deg,#ffffff,#fafbff);
-padding:28px;
-border-radius:24px;
-border-left:8px solid {status_color};
-box-shadow:0 12px 30px rgba(0,0,0,.08);
-margin-top:25px;
-display:flex;
-align-items:center;
-justify-content:space-between;
-">
-
-<div>
-
-<h2 style="margin:0;color:{status_color};">
-{status_icon} {status_text}
-</h2>
-
-<p style="
-margin-top:10px;
-color:#64748B;
-font-size:16px;
-">
-Your dataset achieved an overall quality score of
-<b style="color:#312E81;">{score}%</b>.
-</p>
-
-</div>
-
-<div style="
-font-size:54px;
-font-weight:800;
-color:{status_color};
-">
-{score}%
-</div>
-
-</div>
-""", unsafe_allow_html=True)
-            # --------------------------------------------------
-            # Quality Score
-            # --------------------------------------------------
-
-        left,right = st.columns([2,1])
-
-        with left:
-
-            gauge = go.Figure(go.Indicator(
-                mode="gauge+number",
-                value=score,
-                number={"suffix":"%","font":{"size":40}},
-                title={"text":"Dataset Quality"},
-                gauge={
-                    "axis":{"range":[0,100]},
-                    "bar":{"color":"#6C63FF"},
-                    "steps":[
-                        {"range":[0,50],"color":"#FECACA"},
-                        {"range":[50,80],"color":"#FDE68A"},
-                        {"range":[80,100],"color":"#BBF7D0"}
-                    ]
-                }
-            ))
-
-            gauge.update_layout(
-                height=350,
-                margin=dict(l=10,r=10,t=40,b=10),
-                paper_bgcolor="white"
-            )
-
-            st.plotly_chart(gauge, width="stretch")
-
-        with right:
-
-            missing = quality["missing"]
-            duplicates = quality["duplicates"]
-
-            st.markdown(f"""
-            <div style="
-            background:white;
-            padding:28px;
-            border-radius:20px;
-            box-shadow:0 8px 20px rgba(0,0,0,.08);
-            height:350px;
-            ">
-
-            <h2>✅ Dataset Status</h2>
-
-            <hr>
-
-            <p style="font-size:18px;">
-            <b>Quality Score:</b> {score}%
-            </p>
-
-            <p>✔ Missing Values: {missing}</p>
-
-            <p>✔ Duplicate Rows: {duplicates}</p>
-
-            <p>✔ Numeric Columns: {quality["numeric"]}</p>
-
-            <hr>
-
-            <h4 style="color:#16a34a;">
-            🚀 Ready for Analysis
-            </h4>
-
-            </div>
-            """,unsafe_allow_html=True)
-
-            st.progress(score / 100)
-
-            
-
-        #DATASET PREVIEW
-        st.divider()
-
-        with st.expander("👀 Dataset Preview", expanded=True):
-                st.dataframe(df, width="stretch")
-        # --------------------------------------------------
-        # Statistical Summary
-        # --------------------------------------------------
-
-    st.divider()
-    with tab2:
-
-        st.subheader("📈 Statistical Summary")
-        numeric_cols = df.select_dtypes(include="number").columns
-
-        if len(numeric_cols) > 0:
-            selected_col = st.selectbox(
-                "📊 Select a numeric column",
-                numeric_cols
-            )
-        else:
-            st.warning("No numeric columns found.")
-            st.stop()
-
-        st.dataframe(df.describe(), width="stretch")
-
-        st.divider()
-
-        st.subheader("📊 Interactive Charts")
-
-        interactive_chart(df)
-        # heatmap
-        st.divider()
-
-        analytics_card(
-    "🔥 Correlation Heatmap",
-    "Discover relationships between your numeric features."
-)
-
-        heatmap = correlation_heatmap(df)
-
-        if heatmap:
-            st.plotly_chart(heatmap, width="stretch")
-        else:
-            st.info("Not enough numeric columns.")
-                #missing values
-        st.divider()
-
-
-        analytics_card(
-    "📉 Missing Values",
-    "Quickly identify incomplete columns in your dataset."
-)
-        missing_chart = missing_values_chart(df)
-
-        if missing_chart:
-            st.plotly_chart(missing_chart, width="stretch")
-        else:
-            st.success("No missing values found!")
-
-        #Distribution chart
-        st.divider()
-
-        analytics_card(
-    "📊 Distribution",
-    "Understand the distribution of the selected feature."
-)
-
-        histogram = distribution_chart(df, selected_col)
-
-        if histogram:
-            st.plotly_chart(histogram, width="stretch")
-
-        st.divider()
-
-        analytics_card(
-    "📦 Outlier Detection",
-    "Identify unusual values that may affect your analysis."
-)
-
-        box = box_plot(df, selected_col)
-
-        if box:
-            st.plotly_chart(box, width="stretch")
-        else:
-            st.info("No numeric columns available.")
-
-        st.divider()
-
-        st.subheader("🤖 AI Recommendations")
-        numeric_df = df.select_dtypes(include="number")
-
-        recommendations = []
-
-        # Missing values
-        if quality["missing"] == 0:
-            recommendations.append("✅ No missing values detected. Your dataset is clean.")
-        else:
-            recommendations.append(f"⚠ Dataset contains {quality['missing']} missing values. Consider handling them before analysis.")
-
-        # Duplicates
-        if quality["duplicates"] == 0:
-            recommendations.append("✅ No duplicate rows found.")
-        else:
-            recommendations.append(f"⚠ Found {quality['duplicates']} duplicate rows.")
-
-        # Correlation
-        if numeric_df.shape[1] > 1:
-            
-            corr = numeric_df.corr().abs()
-
-            upper = corr.where(~np.eye(corr.shape[0], dtype=bool))
-
-            max_corr = upper.max().max()
-
-            if max_corr > 0.8:
-                recommendations.append(
-                    f"📈 Strong correlation detected ({max_corr:.2f}). Consider feature selection before Machine Learning."
-                )
-
-        # Dataset size
-        recommendations.append(
-            f"📊 Dataset contains {len(df)} rows and {len(df.columns)} columns."
-        )
-
-        # ML readiness
-        if score >= 80:
-            recommendations.append("🚀 Dataset is suitable for Machine Learning.")
-        else:
-            recommendations.append("🛠 Improve dataset quality before training ML models.")
-
-        st.markdown("""
-        <div class="analytics-card">
-
-        <div class="analytics-title">
-        🤖 AI Recommendations
-        </div>
-
-        <div class="analytics-sub">
-        Based on your dataset analysis, here are some intelligent recommendations.
-        </div>
-
-        </div>
-        """, unsafe_allow_html=True)
-
-        for rec in recommendations:
-
-            if rec.startswith("✅"):
-                color = "#16A34A"
-
-            elif rec.startswith("⚠"):
-                color = "#F59E0B"
-
-            elif rec.startswith("🚀"):
-                color = "#4F46E5"
-
-            elif rec.startswith("🛠"):
-                color = "#DC2626"
-
-            else:
-                color = "#2563EB"
-
-            st.markdown(f"""
-            <div style="
-                background:white;
-                padding:18px;
-                border-radius:18px;
-                border-left:6px solid {color};
-                margin-bottom:14px;
-                box-shadow:0 6px 18px rgba(0,0,0,.06);
-            ">
-                {rec}
-            </div>
-            """, unsafe_allow_html=True)
-
-        
-    with tab3:
-        st.subheader("🧹 Data Cleaning Lab")
-
-        clean_option = st.selectbox(
-            "Choose a cleaning operation",
-            [
-                "Remove Duplicate Rows",
-                "Fill Missing Values (Mean)",
-                "Fill Missing Values (Median)",
-                "Drop Missing Rows"
-            ]
-        )
-
-        cleaned_df = df.copy()
-
-        if st.button("✨ Apply Cleaning"):
-
-            if clean_option == "Remove Duplicate Rows":
-                cleaned_df = remove_duplicates(df)
-
-            elif clean_option == "Fill Missing Values (Mean)":
-                cleaned_df = fill_missing_mean(df)
-
-            elif clean_option == "Fill Missing Values (Median)":
-                cleaned_df = fill_missing_median(df)
-
-            elif clean_option == "Drop Missing Rows":
-                cleaned_df = drop_missing(df)
-
-            # st.success("Dataset cleaned successfully!")
-            original_rows = len(df)
-
-            # Apply cleaning...
-
-            new_rows = len(cleaned_df)
-
-            st.success("✅ Dataset cleaned successfully!")
-
-            new_quality = data_quality(cleaned_df)
-            new_score = quality_score(cleaned_df)
-
-            st.metric("✨ New Quality Score", f"{new_score}%")
-            st.progress(new_score / 100)
-
-            st.dataframe(cleaned_df, width="stretch")
-
-            csv = cleaned_df.to_csv(index=False).encode("utf-8")
-
-            
-            st.download_button(
-                "⬇ Download Cleaned Dataset",
-                csv,
-                "cleaned_dataset.csv",
-                "text/csv"
-            )    
-    # --------------------------------------------------
-    # AI Insights
-    # --------------------------------------------------
-    with tab4:
-
-            
-            # Existing AI Insights
-            for insight in insights:
-                st.info(f"💡 {insight}")
-
-            st.divider()
-
-            st.subheader("🧠 AI Executive Summary")
-
-            if st.button("Generate AI Summary"):
-
-                with st.spinner("Gemini is analyzing your dataset..."):
-
-                    st.session_state.summary = generate_summary(df,quality, score)
-
-            if "summary" in st.session_state:
-
-                st.markdown("""
-<div style="
-background:white;
-padding:25px;
-border-radius:20px;
-box-shadow:0 8px 20px rgba(0,0,0,.08);
-border-left:8px solid #4F46E5;
-margin-top:20px;
-">
-<h2>🤖 Executive AI Summary</h2>
-</div>
-""", unsafe_allow_html=True)
-
-            st.markdown(st.session_state.summary)     
-
-                
-        # --------------------------------------------------
-        # PDF Report
-        # --------------------------------------------------
-
-        
-
-    with tab5:
-        st.divider()
-
-        st.subheader("📄 Export Report")
-
-        if st.button("📄 Generate Professional PDF Report"):
-
-            try:
-
-                with st.spinner("Generating PDF report..."):
-
-                    pdf_path = generate_pdf(
-                        df=df,
-                        quality=quality,
-                        score=score,
-                        insights=insights
-                    )
-
-                with open(pdf_path, "rb") as pdf:
-
-                    st.download_button(
-                        label="⬇ Download Report",
-                        data=pdf,
-                        file_name="ReportFlow_AI_Report.pdf",
-                        mime="application/pdf"
-                    )
-
-                st.success("✅ PDF generated successfully!")
-
-            except Exception as e:
-
-                st.error(f"PDF Error:\n\n{e}")
-    with tab6:
-
-        st.markdown("""
-<div class="hero">
-
-<h1>🤖 AI Data Assistant</h1>
-
-<p>
-Chat with your dataset using natural language.
-Get summaries, insights, trends, recommendations and answers instantly.
-</p>
-
-</div>
-""", unsafe_allow_html=True)
-
-        col1, col2 = st.columns([6,1])
-
-        with col2:
-            if st.button(
-            "🗑️ Clear Chat",
-            type="secondary"
-        ):
-                st.session_state.messages = []
-                st.rerun()
-
-         # Initialize chat history
-         
-        if "messages" not in st.session_state:
-            st.session_state.messages = []
-        
-        
-
-        if len(st.session_state.messages) == 0:
-
-            st.markdown("""
-<div class="analytics-card">
-
-<div class="analytics-title">
-👋 Welcome!
-</div>
-
-<div class="analytics-sub">
-I can understand your dataset and answer questions in plain English.
-</div>
-
-<br>
-
-### 💡 Try asking
-
-- 📊 Summarize this dataset
-
-- 📈 Which column has the highest variance?
-
-- ⚠ Which columns contain missing values?
-
-- 🤖 Is this dataset ready for Machine Learning?
-
-- 📉 Explain the statistics
-
-- 💡 Give preprocessing recommendations
-
-</div>
-""", unsafe_allow_html=True)
-
-       
-        # Show previous conversation
-        for message in st.session_state.messages:
-            with st.chat_message(message["role"]):
-                st.markdown(message["content"])
-
-        # Chat input
-        prompt = st.chat_input(
-    "💬 Ask ReportFlow AI anything about your dataset..."
-        )
-        if prompt:
-
-            # Show user message
-            st.session_state.messages.append(
-                {"role": "user", "content": prompt}
-            )
-
-            with st.chat_message("user", avatar="👩"):
-                st.markdown(prompt)
-
-            with st.chat_message("assistant", avatar="🤖"):
-
-                with st.spinner("🧠 Thinking... Analyzing your dataset..."):
-                    answer = ask_dataset(df, prompt)
-
-                st.markdown(answer)
-
-                st.session_state.messages.append(
-                    {
-                        "role": "assistant",
-                        "content": answer
-                    }
-                )
-except Exception as e:
-
-    st.exception(e)
-
+    original_df = read_dataset(source_name, source_bytes)
+except Exception as exc:  # unreadable file
+    st.error(f"Could not read this file: {exc}")
     st.stop()
 
-st.divider()
+st.session_state["_original_df"] = original_df
+has_cleaned = "cleaned_df" in st.session_state
 
-st.markdown("""
-<div style="
-text-align:center;
-color:#94A3B8;
-padding:20px;
-font-size:15px;
-">
+with st.sidebar:
+    ui.side_label("Active data")
+    if has_cleaned:
+        st.radio("Data version", ["Original", "Cleaned"], key="version",
+                 horizontal=True, label_visibility="collapsed")
+    df = st.session_state["cleaned_df"] if (has_cleaned and st.session_state.get("version") == "Cleaned") else original_df
+    using_cleaned = df is not original_df
+    ui.side_rows([
+        ("File", source_name if len(source_name) < 26 else source_name[:23] + "..."),
+        ("Rows", f"{len(df):,}"),
+        ("Columns", df.shape[1]),
+        ("Version", "Cleaned" if using_cleaned else "Original"),
+    ])
+    ui.side_label("AI features")
+    ui.status_dot("OpenRouter key detected" if is_configured() else "No API key set", is_configured())
 
-Made with ❤️ using Streamlit • Pandas • Plotly • OpenRouter
+quality = data_quality(df)
+score = quality_score(df)
+score_text, score_tone = score_label(score)
+insights = generate_insights(df, score)
+numeric_cols = df.select_dtypes(include="number").columns.tolist()
+category_cols = [c for c in df.columns if c not in numeric_cols]
+stem = Path(source_name).stem
 
-<br><br>
+ui.page_head(
+    source_name,
+    "Review quality, explore patterns and export your findings.",
+    chips=[("Rows", f"{len(df):,}"), ("Columns", df.shape[1]),
+           ("Quality", f"{score:g}%"), ("Version", "Cleaned" if using_cleaned else "Original")],
+)
 
-© 2026 ReportFlow AI
+tab_overview, tab_explore, tab_clean, tab_ai, tab_chat, tab_report = st.tabs(
+    ["Overview", "Explore", "Clean", "AI insights", "Ask your data", "Report"]
+)
 
-</div>
-""", unsafe_allow_html=True)
+
+# --------------------------------------------------------------------------
+# Overview
+# --------------------------------------------------------------------------
+
+with tab_overview:
+    cells = df.shape[0] * df.shape[1]
+    miss_pct = quality["missing"] / cells * 100 if cells else 0
+    ui.kpi_grid([
+        ("Rows", f"{quality['rows']:,}", "records", ""),
+        ("Columns", quality["columns"], "features", ""),
+        ("Missing", f"{quality['missing']:,}", f"{miss_pct:.1f}% of cells",
+         "good" if quality["missing"] == 0 else "warn"),
+        ("Duplicates", f"{quality['duplicates']:,}", "repeated rows",
+         "good" if quality["duplicates"] == 0 else "warn"),
+        ("Numeric", quality["numeric"], "columns", ""),
+        ("Categorical", quality["categorical"], "columns", ""),
+    ])
+
+    left, right = st.columns([1, 2], gap="medium")
+    with left:
+        with st.container(border=True):
+            ui.section("Quality score", "Completeness and uniqueness combined")
+            st.plotly_chart(charts.quality_ring(score, TONE_COLORS[score_tone]),
+                            width="stretch", config={"displayModeBar": False})
+            st.markdown(
+                f'<div class="score-label {score_tone}">{score_text}</div>'
+                f'<div class="score-text">{quality["missing"]:,} missing values and '
+                f'{quality["duplicates"]:,} duplicate rows reduce the score.</div>',
+                unsafe_allow_html=True,
+            )
+    with right:
+        with st.container(border=True):
+            ui.section("Column profile", "Type, completeness and cardinality for every column")
+            st.dataframe(
+                column_profile(df), hide_index=True, width="stretch", height=300,
+                column_config={
+                    "Missing %": st.column_config.ProgressColumn(
+                        "Missing %", min_value=0, max_value=100, format="%.1f%%"),
+                },
+            )
+
+    with st.container(border=True):
+        ui.section("Data preview", "Scroll to inspect the full dataset")
+        st.dataframe(df, width="stretch", height=320)
+
+
+# --------------------------------------------------------------------------
+# Explore
+# --------------------------------------------------------------------------
+
+with tab_explore:
+    if numeric_cols:
+        with st.container(border=True):
+            ui.section("Distribution", "Histogram with a box plot to show spread and outliers")
+            selected = st.selectbox("Numeric column", numeric_cols, key="dist_col")
+            c1, c2 = st.columns([3, 2], gap="medium")
+            with c1:
+                st.plotly_chart(charts.distribution_chart(df, selected), width="stretch",
+                                config={"displayModeBar": False})
+            with c2:
+                st.caption("Outliers per column (IQR rule)")
+                out_tbl = outlier_table(df)
+                if out_tbl.empty:
+                    ui.callout("No outliers detected.", "good")
+                else:
+                    st.dataframe(out_tbl, hide_index=True, width="stretch")
+
+    if len(numeric_cols) > 1:
+        with st.container(border=True):
+            ui.section("Correlation", "Pearson correlation between numeric columns")
+            st.plotly_chart(charts.correlation_heatmap(df), width="stretch",
+                            config={"displayModeBar": False})
+
+        with st.container(border=True):
+            ui.section("Relationship explorer", "Compare two numeric columns")
+            a, b, c = st.columns(3)
+            x = a.selectbox("X axis", numeric_cols, key="sc_x")
+            y = b.selectbox("Y axis", numeric_cols, index=min(1, len(numeric_cols) - 1), key="sc_y")
+            color_options = ["None"] + [col for col in category_cols if df[col].nunique() <= 10]
+            color = c.selectbox("Color by", color_options, key="sc_color")
+            st.plotly_chart(
+                charts.scatter_chart(df, x, y, None if color == "None" else color),
+                width="stretch", config={"displayModeBar": False})
+
+    miss_fig = charts.missing_chart(df)
+    if category_cols or miss_fig is not None:
+        left, right = st.columns(2, gap="medium")
+        with left:
+            if category_cols:
+                with st.container(border=True):
+                    ui.section("Category breakdown", "Most common values in a text column")
+                    cat = st.selectbox("Categorical column", category_cols, key="cat_col")
+                    st.plotly_chart(charts.category_chart(df, cat), width="stretch",
+                                    config={"displayModeBar": False})
+        with right:
+            with st.container(border=True):
+                ui.section("Missing values", "Share of empty cells per column")
+                if miss_fig is None:
+                    ui.callout("No missing values found.", "good")
+                else:
+                    st.plotly_chart(miss_fig, width="stretch", config={"displayModeBar": False})
+
+    if not numeric_cols:
+        ui.callout("This dataset has no numeric columns, so numeric charts are hidden.", "info")
+
+
+# --------------------------------------------------------------------------
+# Clean
+# --------------------------------------------------------------------------
+
+with tab_clean:
+    left, right = st.columns([1, 1.6], gap="medium")
+    with left:
+        with st.container(border=True):
+            ui.section("Cleaning steps", "Choose what to apply, in one pass")
+            st.checkbox("Trim whitespace in text columns", key="opt_trim")
+            st.checkbox("Remove duplicate rows", key="opt_dedupe")
+            st.radio("Missing numeric values", ["none", "mean", "median"],
+                     format_func=lambda v: {"none": "Leave as is", "mean": "Fill with mean",
+                                            "median": "Fill with median"}[v],
+                     key="opt_numeric")
+            st.checkbox("Fill missing text with most frequent value", key="opt_text")
+            st.checkbox("Drop rows that still contain missing values", key="opt_drop")
+            st.button("Apply cleaning", type="primary", on_click=apply_cleaning, width="stretch")
+            if has_cleaned:
+                st.button("Revert to original", on_click=revert_cleaning, width="stretch")
+
+    with right:
+        with st.container(border=True):
+            ui.section("Result", "Compare the dataset before and after cleaning")
+            if not has_cleaned:
+                ui.callout("Select steps and apply them to see the impact here.", "info")
+            else:
+                cleaned = st.session_state["cleaned_df"]
+                before_score, before_q = st.session_state["clean_before"]
+                after_q, after_score = data_quality(cleaned), quality_score(cleaned)
+                ui.kpi_grid([
+                    ("Quality", f"{after_score:g}%", f"was {before_score:g}%", "good" if after_score >= before_score else "bad"),
+                    ("Rows", f"{after_q['rows']:,}", f"was {before_q['rows']:,}", ""),
+                    ("Missing", f"{after_q['missing']:,}", f"was {before_q['missing']:,}", ""),
+                    ("Duplicates", f"{after_q['duplicates']:,}", f"was {before_q['duplicates']:,}", ""),
+                ], cols=4)
+                for line in st.session_state["clean_log"] or ["No steps were selected."]:
+                    ui.callout(line, "info")
+                st.download_button(
+                    "Download cleaned CSV", cleaned.to_csv(index=False).encode("utf-8"),
+                    f"{stem}_cleaned.csv", "text/csv", type="primary",
+                )
+                ui.callout("The cleaned data is now active across every tab. "
+                           "Switch back any time from the sidebar.", "good")
+    if has_cleaned:
+        with st.container(border=True):
+            ui.section("Cleaned data preview")
+            st.dataframe(st.session_state["cleaned_df"], width="stretch", height=300)
+
+
+# --------------------------------------------------------------------------
+# AI insights
+# --------------------------------------------------------------------------
+
+with tab_ai:
+    left, right = st.columns([1, 1], gap="medium")
+    with left:
+        with st.container(border=True):
+            ui.section("Automatic findings", "Computed directly from your data")
+            for item in insights:
+                ui.callout(item["text"], item["tone"])
+
+    with right:
+        with st.container(border=True):
+            ui.section("Executive summary", "A written summary generated by AI")
+            if not is_configured():
+                ui.callout("Add OPENROUTER_API_KEY to a .env file (or Streamlit secrets) "
+                           "to enable AI-written summaries.", "info")
+            else:
+                if st.button("Generate summary", type="primary", key="gen_summary"):
+                    with st.spinner("Analyzing your dataset..."):
+                        try:
+                            st.session_state["summary"] = generate_summary(df, quality, score)
+                            st.session_state.pop("pdf", None)
+                        except LLMError as exc:
+                            st.error(str(exc))
+                if st.session_state.get("summary"):
+                    st.markdown(st.session_state["summary"])
+
+
+# --------------------------------------------------------------------------
+# Chat
+# --------------------------------------------------------------------------
+
+with tab_chat:
+    with st.container(border=True):
+        ui.section("Ask your data", "Questions are answered from a statistical profile of the full dataset")
+        if st.session_state.get("messages") and st.button("Clear chat", key="clear_chat"):
+            st.session_state["messages"] = []
+            st.rerun()
+
+        if not is_configured():
+            ui.callout("Add OPENROUTER_API_KEY to a .env file (or Streamlit secrets) "
+                       "to chat with your data.", "info")
+        else:
+            messages = st.session_state.setdefault("messages", [])
+            if not messages:
+                cols = st.columns(len(SUGGESTIONS))
+                for col, text in zip(cols, SUGGESTIONS):
+                    if col.button(text, key=f"sg_{text}", width="stretch"):
+                        messages.append({"role": "user", "content": text})
+                        st.rerun()
+
+            for m in messages:
+                with st.chat_message(m["role"]):
+                    (st.error if m.get("error") else st.markdown)(m["content"])
+
+            # A user message without an answer yet: get one, then redraw in order.
+            if messages and messages[-1]["role"] == "user":
+                with st.chat_message("assistant"):
+                    with st.spinner("Thinking..."):
+                        history = [{"role": m["role"], "content": m["content"]}
+                                   for m in messages[:-1] if not m.get("error")]
+                        try:
+                            reply = {"role": "assistant",
+                                     "content": ask_dataset(df, messages[-1]["content"], history)}
+                        except LLMError as exc:
+                            reply = {"role": "assistant", "content": str(exc), "error": True}
+                messages.append(reply)
+                st.rerun()
+
+            if prompt := st.chat_input("Ask a question about your dataset"):
+                messages.append({"role": "user", "content": prompt})
+                st.rerun()
+
+
+# --------------------------------------------------------------------------
+# Report
+# --------------------------------------------------------------------------
+
+with tab_report:
+    with st.container(border=True):
+        ui.section("PDF report", "A shareable summary of quality, findings and column statistics")
+        include_stats = st.checkbox("Include statistical summary", value=True, key="rep_stats")
+        has_summary = bool(st.session_state.get("summary"))
+        include_ai = st.checkbox(
+            "Include AI executive summary", value=has_summary, disabled=not has_summary,
+            key="rep_ai",
+            help=None if has_summary else "Generate a summary in the AI insights tab first.",
+        )
+        if st.button("Build report", type="primary", key="build_pdf"):
+            with st.spinner("Building PDF..."):
+                try:
+                    st.session_state["pdf"] = generate_pdf(
+                        df, quality, score, insights,
+                        dataset_name=source_name,
+                        ai_summary=st.session_state.get("summary", "") if include_ai else "",
+                        include_stats=include_stats,
+                    )
+                except Exception as exc:
+                    st.error(f"Could not build the report: {exc}")
+        if st.session_state.get("pdf"):
+            ui.callout("Your report is ready.", "good")
+            st.download_button(
+                "Download PDF", st.session_state["pdf"], f"{stem}_report.pdf",
+                "application/pdf", type="primary", key="dl_pdf",
+            )
+
+ui.footer()

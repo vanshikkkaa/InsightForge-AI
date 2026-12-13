@@ -1,215 +1,80 @@
-# 📊 InsightForge-AI
+# InsightForge AI
 
-> Transform messy datasets into clean, insightful, AI-powered reports in seconds.
+Turn a messy CSV or Excel file into a clean, explored and documented dataset: profile its quality, fix common problems, explore it visually, ask questions in plain English and export a PDF report.
 
-InsightForge-AI is a smart data analysis and reporting application built with **Python** and **Streamlit**. It helps users upload CSV datasets, analyze data quality, clean data, visualize trends, generate AI-powered insights, and export professional PDF reports—all through an intuitive web interface.
+**Live demo:** https://reportflow-ai-bezxbsue8ahbpjjqwspidd.streamlit.app/
 
----
+![Overview](assets/screenshots/overview.png)
 
-## ✨ Features
+## Features
 
-### 📂 Upload Dataset
-- Upload CSV files instantly
-- Automatic dataset preview
-- Supports datasets of varying sizes
+| Tab | What it does |
+| --- | --- |
+| **Overview** | Row, column, missing and duplicate counts, a 0-100 quality score and a per-column profile. |
+| **Explore** | Distributions with box plots, IQR outlier detection, correlation heatmap, scatter explorer, category breakdowns and missing-value chart. |
+| **Clean** | Trim whitespace, fill gaps (mean, median or most frequent), remove duplicates, with a before/after comparison and CSV download. Cleaned data becomes active across every tab. |
+| **AI insights** | Rule-based findings computed from your data (no API needed) plus an AI-written executive summary. |
+| **Ask your data** | Chat with your dataset. Answers are grounded in a statistical profile of the *whole* dataset, not just a few preview rows. |
+| **Report** | A professional PDF with KPIs, findings, column profile and statistics. |
 
-### 📈 Data Quality Dashboard
-- Total Rows & Columns
-- Missing Values
-- Duplicate Records
-- Numeric Columns Count
-- Overall Dataset Quality Score
+| | |
+| --- | --- |
+| ![Explore](assets/screenshots/explore.png) | ![Clean](assets/screenshots/clean.png) |
+| ![AI insights](assets/screenshots/insights.png) | ![Chat](assets/screenshots/chat.png) |
 
-### 📊 Interactive Visualizations
-- Statistical Summary
-- Correlation Heatmap
-- Missing Value Analysis
-- Distribution Charts
-- Box Plots for Outlier Detection
-
-### 🧹 Data Cleaning Lab
-- Remove Duplicate Rows
-- Fill Missing Values (Mean)
-- Fill Missing Values (Median)
-- Drop Missing Rows
-- Download Cleaned Dataset
-
-### 🤖 AI Insights
-Powered using **OpenRouter AI**
-
-Generates intelligent summaries including:
-- Dataset overview
-- Data quality observations
-- Potential issues
-- Recommendations
-- Key insights
-
-### 📄 Professional PDF Reports
-Generate downloadable reports containing:
-- Dataset statistics
-- Quality metrics
-- AI-generated insights
-- Professional formatting
-
----
-
-# 🛠 Tech Stack
-
-- Python
-- Streamlit
-- Pandas
-- NumPy
-- Plotly
-- Matplotlib
-- ReportLab
-- OpenRouter API
-- dotenv
-
----
-
-# 📁 Project Structure
-
-```
-ReportFlow-AI/
-│
-├── app.py
-├── requirements.txt
-├── README.md
-├── .gitignore
-│
-├── utils/
-│   ├── validator.py
-│   ├── charts.py
-│   ├── cleaning.py
-│   ├── pdf_generator.py
-│   └── gemini_summary.py
-│
-├── assets/
-│
-└── sample_data/
-```
-
----
-
-# 🚀 Installation
-
-Clone the repository
+## Quick start
 
 ```bash
 git clone https://github.com/vanshikkkaa/InsightForge-AI.git
-```
-
-Move into the project
-
-```bash
-cd ReportFlow-AI
-```
-
-Create a virtual environment
-
-```bash
+cd InsightForge-AI
 python -m venv .venv
-```
-
-Activate it
-
-### Windows
-
-```bash
-.venv\Scripts\activate
-```
-
-### macOS/Linux
-
-```bash
-source .venv/bin/activate
-```
-
-Install dependencies
-
-```bash
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-```
-
----
-
-# 🔑 Environment Variables
-
-Create a `.env` file in the project root.
-
-```env
-OPENROUTER_API_KEY=your_api_key_here
-```
-
-Never upload your `.env` file to GitHub.
-
----
-
-# ▶ Running the Application
-
-```bash
 streamlit run app.py
 ```
 
-The application will open automatically in your browser.
+No data handy? Click **Use sample dataset** in the sidebar.
 
----
+### Enabling the AI features
 
-# 📸 Preview 
+The app works without a key. The executive summary and chat need an [OpenRouter](https://openrouter.ai/keys) API key:
 
-<<<<<<< HEAD
-=======
-- Home
-![Home](assets/screenshots/home.png)
-- Dashboard
- ![Home](assets/screenshots/dashboard.png)
-- Charts
-  ![Home](assets/screenshots/analytics.png)
-- AI Insights
-  ![Home](assets/screenshots/AIinsights.png)
-- PDF Report
-  ![Home](assets/screenshots/report.png)
-- Data Cleaning
-  ![Home](assets/screenshots/cleaning.png)
-- AI Chat
-  ![Home](assets/screenshots/chat.png)
-  
->>>>>>> 07a9ac4da5eef44241a5fd511dab6f29c974f555
+```bash
+cp .env.example .env     # then edit .env and paste your key
+```
 
+On Streamlit Community Cloud, add `OPENROUTER_API_KEY` under **Settings > Secrets** instead. The default model is a free one and can be rate-limited; set `OPENROUTER_MODEL` to use another.
 
-## 🚀 Live Demo
+## Project structure
 
-🌐 **Try ReportFlow AI:** https://reportflow-ai-bezxbsue8ahbpjjqwspidd.streamlit.app/
+```
+app.py                  Streamlit app (layout and tab logic)
+ui.py                   UI components: KPI grid, callouts, page header
+assets/styles.css       Theme and component styles
+.streamlit/config.toml  Base theme colors
+sample_data/            Example dirty dataset
+utils/
+  loader.py             CSV / Excel loading (encoding fallback)
+  validator.py          Quality metrics, score and column profile
+  cleaner.py            Cleaning steps and pipeline
+  insights.py           Rule-based findings and outlier detection
+  charts.py             Plotly charts with a shared theme
+  llm.py                OpenRouter client and dataset profiling
+  pdf_generator.py      In-memory PDF report (ReportLab)
+```
 
-# 🎯 Future Improvements
+## How the quality score works
 
-- Authentication
-- Excel (.xlsx) Support
-- Multiple Dataset Comparison
-- Automated Report Scheduling
-- Cloud Database Integration
-- Machine Learning Predictions
-- Dark Mode
-- Advanced Dashboard Themes
+`score = 100 - (missing cells + duplicate rows x columns) / total cells x 100`, floored at 0. It rewards completeness and uniqueness; it does not judge whether values are *correct*.
 
----
+## Roadmap
 
-# 🤝 Contributing
+- Authentication and saved sessions
+- Multi-dataset comparison
+- Scheduled reports
+- Basic ML baselines (regression / classification)
+- Unit tests for the cleaning and scoring logic
 
-Contributions, suggestions, and improvements are always welcome.
+## Author
 
-Feel free to fork this repository and submit a Pull Request.
-
----
-
-
-# 👩‍💻 Author
-
-**Vanshika Jain**
-
-GitHub:
-https://github.com/vanshikkkaa
-
----
-
-## ⭐ If you found this project helpful, don't forget to star the repository!
+**Vanshika Jain** - [github.com/vanshikkkaa](https://github.com/vanshikkkaa)
